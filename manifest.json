@@ -2,14 +2,22 @@
   {
     "guid": "d851c79b-9e0d-4c92-b016-4504924ce753",
     "name": "AI Subtitle Translator",
-    "description": "Translates subtitles a title already has (e.g. Korean) into English or German with a language model, in readable quality: reads the whole episode first, keeps names consistent across a series, shortens lines that are too long to read. Works with a free Google Gemini key, Claude, ChatGPT/OpenAI, OpenRouter, Groq or a local Ollama.",
-    "overview": "AI translation of existing subtitles",
-    "owner": "Niwu34",
+    "description": "Translates subtitles a title already has into English or German with a language model, automatically preferring each title's original language (country, original title script, or audio track). Reads the whole episode first, keeps names consistent across a series, and shortens lines that are too long to read.",
+    "overview": "AI translation of existing subtitles (origin-language aware)",
+    "owner": "NotRobin88",
     "category": "Subtitles",
     "versions": [
       {
+        "version": "0.1.1.0",
+        "changelog": "Origin-language source selection, ascending series episode order, duplicate-key JSON retry, and language-specific prompt adjustments.",
+        "targetAbi": "12.1.0.0",
+        "sourceUrl": "https://github.com/NotRobin88/jellyfin-plugin-ai-subtitle-translator/releases/download/v0.1.1.0/ai-subtitle-translator_0.1.1.0.zip",
+        "checksum": "c5dab101376f4ab8206d439ba99254c1",
+        "timestamp": "2026-12-25T15:44:23Z"
+      },
+      {
         "version": "0.1.0.0",
-        "changelog": "First release.",
+        "changelog": "First release (upstream Niwu34).",
         "targetAbi": "12.1.0.0",
         "sourceUrl": "https://github.com/Niwu34/jellyfin-plugin-ai-subtitle-translator/releases/download/v0.1.0.0/ai-subtitle-translator_0.1.0.0.zip",
         "checksum": "66b45152a033c3f86bc37e704da46f05",

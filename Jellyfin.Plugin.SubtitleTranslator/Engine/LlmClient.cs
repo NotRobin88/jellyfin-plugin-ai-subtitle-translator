@@ -67,7 +67,7 @@ public sealed partial class LlmClient(HttpClient http, LlmSettings settings, Act
             {
                 return ParseJson(text);
             }
-            catch (Exception e) when (e is JsonException or LlmAnswerException)
+            catch (Exception e) when (e is JsonException or LlmAnswerException or ArgumentException)
             {
                 last = e;
                 log?.Invoke($"answer was not valid JSON (try {attempt + 1}): {e.Message}");
@@ -95,8 +95,30 @@ public sealed partial class LlmClient(HttpClient http, LlmSettings settings, Act
         }
 
         // (models like to leave a comma after the last element: no reason to ask again for that)
-        return JsonNode.Parse(text[a..(b + 1)], null, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip })
+        var node = JsonNode.Parse(text[a..(b + 1)], null, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip })
             ?? throw new LlmAnswerException("empty JSON");
+        // Force eager materialization of nested JsonObjects so duplicate keys (e.g. duplicate "t")
+        // fail inside JsonAsync and trigger a clean retry instead of crashing later during iteration.
+        Materialize(node);
+        return node;
+    }
+
+    private static void Materialize(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            foreach (var kv in obj)
+            {
+                Materialize(kv.Value);
+            }
+        }
+        else if (node is JsonArray arr)
+        {
+            foreach (var item in arr)
+            {
+                Materialize(item);
+            }
+        }
     }
 
     [GeneratedRegex(@"```(?:json)?\s*(.*?)```", RegexOptions.Singleline)]

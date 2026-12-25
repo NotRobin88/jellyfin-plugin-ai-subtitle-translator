@@ -94,6 +94,38 @@ public sealed partial class Translator(LlmClient llm, TranslateOptions options, 
             sb.Append(c.Text.Replace('\n', ' ')).Append('\n');
         }
 
+        var romanizationRule = options.SourceLanguage switch
+        {
+            "Korean" => "Korean: Revised Romanization, family name first, e.g. \"Kim Min-jun\"",
+            "Chinese" => "Chinese: Pinyin without tone marks, family name first, e.g. \"Li Zan\"",
+            "Japanese" => "Japanese: Hepburn romanization, e.g. \"Daimon Michiko\"",
+            _ => "consistent romanization / standard spelling",
+        };
+        var addressAnalysisRule = options.SourceLanguage switch
+        {
+            "Korean" => """
+                - Work out gender and relationships from the dialogue (forms of address like oppa/hyung/noona/unnie, sunbae,
+                  job titles). Languages that drop the subject need this to get he/she right.
+                - For forms of address decide once how they are rendered: well-known Korean forms of address (Oppa, Hyung, Noona,
+                  Unnie, Sunbae) may be kept where they fit naturally; job titles and suffixes (-nim, -ssi) should be rendered
+                  naturally (usually the person's name, or an equivalent like "sir", "boss", "Mom").
+                """,
+            "Chinese" => """
+                - Work out gender and relationships from the dialogue (kinship terms, titles, formal/informal speech).
+                  Languages that drop the subject need this to get he/she right.
+                - For forms of address decide once how they are rendered in natural {{options.TargetLanguage}} (usually the
+                  person's name, or a natural equivalent like "sir", "boss", "Mom", "Master"). Never leave Chinese forms of
+                  address (gege, jiejie, shifu, laoshi, dage, meimei, etc.) untranslated.
+                """,
+            _ => """
+                - Work out gender and relationships from the dialogue (titles, honorifics, formal/informal speech).
+                  Languages that drop the subject need this to get he/she right.
+                - For forms of address decide once how they are rendered (usually the person's name, or a natural equivalent
+                  like "sir", "boss", "Mom"; do not leave source-language honorifics untranslated unless it is the point of the line).
+                """,
+        };
+        addressAnalysisRule = addressAnalysisRule.Replace("{{options.TargetLanguage}}", options.TargetLanguage, StringComparison.Ordinal);
+
         var system = $$"""
             You prepare a professional subtitle translation from {{options.SourceLanguage}} into {{options.TargetLanguage}}.
             Read the whole episode and work out what a translator must know before starting. Answer with JSON only:
@@ -109,11 +141,8 @@ public sealed partial class Translator(LlmClient llm, TranslateOptions options, 
             }
             Rules:
             - Names: use the official/common spelling if the title is known to you; otherwise a consistent romanisation
-              (Korean: Revised Romanization, family name first, e.g. "Kim Min-jun").
-            - Work out gender and relationships from the dialogue (forms of address like oppa/hyung/noona/eonni, sunbae,
-              job titles). Languages that drop the subject need this to get he/she right.
-            - For forms of address decide once how they are rendered (usually the person's name, or a natural equivalent
-              like "sir", "boss", "Mom"; do not leave "oppa", "sunbae" untranslated unless it is the point of the line).
+              ({{romanizationRule}}).
+            {{addressAnalysisRule}}
             - Only list what really occurs. Up to about 25 characters and 40 terms.
             """;
         var j = await llm.JsonAsync(system, sb.ToString(), ct).ConfigureAwait(false);
@@ -396,6 +425,13 @@ public sealed partial class Translator(LlmClient llm, TranslateOptions options, 
     private string SystemPrompt(TitleInfo info, Glossary g)
     {
         var sb = new StringBuilder();
+        var addressPromptRule = options.SourceLanguage switch
+        {
+            "Korean" => "- Names and terms: exactly as in the cast list and glossary below. Well-known Korean forms of address (Oppa, Hyung, Noona, Unnie, Sunbae) may be kept where natural in context; job titles and suffixes (-nim, -ssi) become what a native speaker would say (usually the name, or \"sir\", \"boss\", \"Mom\"...).",
+            "Chinese" => "- Names and terms: exactly as in the cast list and glossary below. Never leave Chinese forms of address (gege, jiejie, shifu, laoshi, dage, meimei, etc.) untranslated: always render them naturally as the person's name or a natural equivalent (\"sir\", \"boss\", \"Mom\", \"Master\"...).",
+            _ => "- Names and terms: exactly as in the cast list and glossary below. Forms of address and job titles become what a native speaker would say: usually the name, or \"sir\", \"boss\", \"Mom\"...",
+        };
+
         sb.AppendLine($$"""
             You are a professional subtitle translator ({{options.SourceLanguage}} to {{options.TargetLanguage}}) writing subtitles
             that read as if the show had been written in {{options.TargetLanguage}}. Viewers read them in a second or two.
@@ -407,8 +443,7 @@ public sealed partial class Translator(LlmClient llm, TranslateOptions options, 
               at most {{options.MaxCharsPerLine * 2}} characters. Drop filler words before dropping meaning.
             - {{options.SourceLanguage}} often leaves out the subject: work out from the context and the cast list who is meant and
               use the right pronoun (he/she/they/you). Never guess a gender that the cast list contradicts.
-            - Names and terms: exactly as in the cast list and glossary below. Forms of address (oppa, hyung, noona, sunbae,
-              -nim, -ssi, job titles) become what a native speaker would say: usually the name, or "sir", "boss", "Mom"...
+            {{addressPromptRule}}
             - Idioms, jokes and wordplay: an equivalent that works, not a literal rendering. Swearing as strong as the original.
             - Sound descriptions and speaker labels for the hard of hearing ("[sighs]", "(phone rings)") stay in brackets, translated.
               Song lyrics stay lyrics. On-screen text and signs: translate plainly.
@@ -417,9 +452,14 @@ public sealed partial class Translator(LlmClient llm, TranslateOptions options, 
             """);
         if (options.TargetLanguage == "German")
         {
-            sb.AppendLine("""
-                - German: decide "du" or "Sie" per pair of characters from the Korean speech level and relationship
-                  (banmal, friends, family, lovers, to younger people: du; jondaetmal to strangers, superiors, elders: Sie)
+            var germanRegisterHint = options.SourceLanguage switch
+            {
+                "Korean" => "from the Korean speech level and relationship (banmal, friends, family, lovers, to younger people: du; jondaetmal to strangers, superiors, elders: Sie)",
+                "Chinese" => "from the Chinese speech register (ni/nin) and relationship (friends, family, lovers, peers, to younger people: du; strangers, superiors, elders: Sie)",
+                _ => "from the speech level and relationship (friends, family, lovers, peers, to younger people: du; strangers, superiors, elders: Sie)",
+            };
+            sb.AppendLine($"""
+                - German: decide "du" or "Sie" per pair of characters {germanRegisterHint}
                   and keep it consistent for that pair until the relationship changes. Natural spoken German, no anglicisms
                   that a German subtitle would not use.
                 """);

@@ -33,10 +33,19 @@ For series, the cast list and glossary are stored per series, so a name is spell
 1. In Jellyfin: **Dashboard → Plugins → Repositories → +** and add
 
    ```
-   https://raw.githubusercontent.com/Niwu34/jellyfin-plugin-ai-subtitle-translator/main/manifest.json
+   https://raw.githubusercontent.com/NotRobin88/jellyfin-plugin-ai-subtitle-translator/main/manifest.json
    ```
 
 2. **Catalog → AI Subtitle Translator → Install**, then restart Jellyfin.
+
+## Additional Features
+
+Fork of [Niwu34/jellyfin-plugin-ai-subtitle-translator](https://github.com/Niwu34/jellyfin-plugin-ai-subtitle-translator) with minor adjustments:
+
+- **Origin-language source selection (`Prefer the title's original language`)**: detects a title's original language from metadata or audio tracks and prefers matching source subtitles, with fallback ordering when unavailable.
+- **Episode ordering**: translates episodes within a series in ascending order.
+- **Language-specific prompt adjustments**: adapts romanization and register instructions to the source language.
+- **JSON parsing resilience**: retries malformed duplicate-key JSON responses cleanly.
 
 ## Set up
 

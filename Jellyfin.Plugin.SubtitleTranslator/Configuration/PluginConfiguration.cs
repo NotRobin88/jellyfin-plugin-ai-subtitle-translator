@@ -24,6 +24,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets the languages to translate FROM, comma separated ISO codes ("kor" or "kor,jpn").</summary>
     public string SourceLanguages { get; set; } = "kor";
 
+    /// <summary>Gets or sets a value indicating whether to prefer subtitles matching the title's detected original language (country, original title, or audio).</summary>
+    public bool PreferOriginLanguage { get; set; } = true;
+
     /// <summary>Gets or sets the language to translate TO: "en" or "de".</summary>
     public string TargetLanguage { get; set; } = "en";
 

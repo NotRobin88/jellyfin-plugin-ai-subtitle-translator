@@ -1,0 +1,100 @@
+name: Build & Release Plugin
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.1.0). Leave empty for build & test only."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Run Engine Tests
+        run: dotnet run --project Jellyfin.Plugin.SubtitleTranslator.Tests/Jellyfin.Plugin.SubtitleTranslator.Tests.csproj -c Release
+
+      - name: Determine Version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+            echo "version=$VER" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.1.1.0" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Plugin
+        run: |
+          dotnet build Jellyfin.Plugin.SubtitleTranslator/Jellyfin.Plugin.SubtitleTranslator.csproj \
+            -c Release -nologo \
+            -p:AssemblyVersion=${{ steps.ver.outputs.version }} \
+            -p:FileVersion=${{ steps.ver.outputs.version }}
+
+      - name: Package Plugin Zip
+        if: steps.ver.outputs.release == 'true'
+        id: pkg
+        shell: bash
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p dist/pkg
+          cp Jellyfin.Plugin.SubtitleTranslator/bin/Release/net10.0/Jellyfin.Plugin.SubtitleTranslator.dll dist/pkg/
+          cat > dist/pkg/meta.json <<EOF
+          {
+            "category": "Subtitles",
+            "changelog": "Origin-language detection (country, original title script, audio), English bridge fallback, chronological series episode ordering, JSON duplicate-key retry fix, and language-specific honorific rules.",
+            "description": "Translates existing subtitles into English or German with a language model, automatically preferring each title's original language.",
+            "guid": "d851c79b-9e0d-4c92-b016-4504924ce753",
+            "name": "AI Subtitle Translator",
+            "overview": "AI translation of existing subtitles (origin-language aware)",
+            "owner": "${{ github.repository_owner }}",
+            "targetAbi": "12.1.0.0",
+            "timestamp": "$TS",
+            "version": "$VER",
+            "status": "Active",
+            "autoUpdate": false,
+            "assemblies": []
+          }
+          EOF
+          ZIP="dist/ai-subtitle-translator_${VER}.zip"
+          (cd dist/pkg && python3 -c "import zipfile; z=zipfile.ZipFile('../ai-subtitle-translator_${VER}.zip','w',zipfile.ZIP_DEFLATED); [z.write(f) for f in ('Jellyfin.Plugin.SubtitleTranslator.dll','meta.json')]")
+          MD5="$(md5sum "$ZIP" | awk '{print $1}')"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "md5=$MD5" >> "$GITHUB_OUTPUT"
+          echo "timestamp=$TS" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        if: steps.ver.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          TAG="v${VER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — skipping upload to preserve manifest checksum."
+          else
+            gh release create "$TAG" "${{ steps.pkg.outputs.zip }}" \
+              --title "v${VER}" \
+              --notes "AI Subtitle Translator v${VER} — origin-language detection (country, original title, audio), English bridge fallback, chronological episode order, JSON duplicate-key retry fix."
+          fi

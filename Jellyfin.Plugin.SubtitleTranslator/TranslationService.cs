@@ -26,16 +26,6 @@ public sealed class TranslationService(
 {
     private static readonly string[] TextCodecs = ["subrip", "srt", "ass", "ssa", "webvtt", "vtt", "mov_text", "text"];
 
-    private static readonly Dictionary<string, string[]> LanguageCodes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["Korean"] = ["kor", "ko"], ["Japanese"] = ["jpn", "ja"], ["Chinese"] = ["chi", "zho", "zh", "cmn", "yue"],
-        ["English"] = ["eng", "en"], ["German"] = ["ger", "deu", "de"], ["French"] = ["fre", "fra", "fr"],
-        ["Spanish"] = ["spa", "es"], ["Italian"] = ["ita", "it"], ["Thai"] = ["tha", "th"], ["Turkish"] = ["tur", "tr"],
-        ["Russian"] = ["rus", "ru"], ["Portuguese"] = ["por", "pt"], ["Vietnamese"] = ["vie", "vi"], ["Indonesian"] = ["ind", "id"],
-        ["Hindi"] = ["hin", "hi"], ["Arabic"] = ["ara", "ar"], ["Polish"] = ["pol", "pl"], ["Dutch"] = ["dut", "nld", "nl"],
-        ["Swedish"] = ["swe", "sv"], ["Danish"] = ["dan", "da"], ["Norwegian"] = ["nor", "nob", "no", "nb"], ["Finnish"] = ["fin", "fi"],
-    };
-
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly ConcurrentQueue<string> _log = new();
     private readonly ConcurrentDictionary<Guid, int> _failures = new();
@@ -67,38 +57,55 @@ public sealed class TranslationService(
         }
     }
 
-    public static string LanguageName(string code)
-    {
-        code = code.Trim();
-        foreach (var (name, codes) in LanguageCodes)
-        {
-            if (codes.Contains(code, StringComparer.OrdinalIgnoreCase) || name.Equals(code, StringComparison.OrdinalIgnoreCase))
-            {
-                return name;
-            }
-        }
-
-        return code;
-    }
+    public static string LanguageName(string code) => OriginLanguageDetector.LanguageName(code);
 
     private static bool Is(string? streamLanguage, string languageName) =>
         !string.IsNullOrWhiteSpace(streamLanguage) && LanguageName(streamLanguage) == languageName;
 
-    /// <summary>The subtitle to translate from: text (not a picture), in a source language; the plain one before SDH or forced.</summary>
-    private static MediaStream? SourceStream(BaseItem item, IReadOnlyList<string> sources, string target, bool evenIfTargetExists = false)
+    private static OriginResult? DetectOrigin(BaseItem item)
     {
+        var series = (item as Episode)?.Series;
+        var locations = item.ProductionLocations is { Length: > 0 }
+            ? item.ProductionLocations
+            : series?.ProductionLocations ?? [];
+        var originalTitle = !string.IsNullOrWhiteSpace(series?.OriginalTitle)
+            ? series.OriginalTitle
+            : item.OriginalTitle;
+        var audioTracks = item.GetMediaStreams()
+            .Where(s => s.Type == MediaStreamType.Audio)
+            .Select(s => new AudioTrackInfo(s.Language, s.IsDefault))
+            .ToList();
+        return OriginLanguageDetector.Detect(locations, originalTitle, audioTracks);
+    }
+
+    /// <summary>The subtitle to translate from: text (not a picture), in a source language; preferring the title's original language, non-forced and plain over SDH.</summary>
+    private static MediaStream? SourceStream(BaseItem item, IReadOnlyList<string> sources, string target, bool evenIfTargetExists, out OriginResult? origin)
+    {
+        origin = null;
         var subs = item.GetMediaStreams().Where(s => s.Type == MediaStreamType.Subtitle).ToList();
         if (!evenIfTargetExists && subs.Any(s => Is(s.Language, target)))
         {
             return null;   // (already has subtitles in the language wanted)
         }
 
-        return subs
-            .Where(s => sources.Any(src => Is(s.Language, src)) && TextCodecs.Contains(s.Codec ?? string.Empty, StringComparer.OrdinalIgnoreCase))
-            .OrderBy(s => s.IsForced ? 1 : 0)
-            .ThenBy(s => s.IsHearingImpaired || (s.Title ?? string.Empty).Contains("SDH", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
-            .ThenBy(s => sources.ToList().FindIndex(src => Is(s.Language, src)))
-            .FirstOrDefault();
+        var textSubs = subs
+            .Where(s => !string.IsNullOrWhiteSpace(s.Language) && TextCodecs.Contains(s.Codec ?? string.Empty, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+        if (textSubs.Count == 0)
+        {
+            return null;
+        }
+
+        if (Config.PreferOriginLanguage)
+        {
+            origin = DetectOrigin(item);
+        }
+
+        var candidates = textSubs
+            .Select(s => new SubtitleCandidate(s.Language!, s.IsForced, s.IsHearingImpaired, s.Title))
+            .ToList();
+        int idx = OriginLanguageDetector.SelectBestIndex(candidates, sources, origin?.Language, target);
+        return idx >= 0 ? textSubs[idx] : null;
     }
 
     private static List<string> Sources() => Config.SourceLanguages.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(LanguageName).Distinct().ToList();
@@ -122,12 +129,33 @@ public sealed class TranslationService(
         var roots = libraryManager.GetVirtualFolders()
             .Where(f => Config.Libraries.Length == 0 || Config.Libraries.Contains(f.Name, StringComparer.OrdinalIgnoreCase))
             .SelectMany(f => f.Locations ?? []).ToList();
-        var items = libraryManager.GetItemList(new InternalItemsQuery
+        var rawItems = libraryManager.GetItemList(new InternalItemsQuery
         {
             IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode],
             IsVirtualItem = false,
             Recursive = true,
-        }).OrderByDescending(i => i.DateCreated);   // (newest first: what was just added is what people watch)
+        });
+
+        // Newest added series/movies first, but translate episodes within a series in chronological order (S01E01 -> ...)
+        // so the shared series glossary builds naturally from episode 1.
+        var seriesLatest = new Dictionary<Guid, DateTime>();
+        foreach (var item in rawItems)
+        {
+            if (item is Episode ep && ep.SeriesId != Guid.Empty)
+            {
+                if (!seriesLatest.TryGetValue(ep.SeriesId, out var prev) || ep.DateCreated > prev)
+                {
+                    seriesLatest[ep.SeriesId] = ep.DateCreated;
+                }
+            }
+        }
+
+        var items = rawItems
+            .OrderByDescending(i => i is Episode ep && ep.SeriesId != Guid.Empty && seriesLatest.TryGetValue(ep.SeriesId, out var dt) ? dt : i.DateCreated)
+            .ThenBy(i => i is Episode ep ? ep.SeriesId : i.Id)
+            .ThenBy(i => i is Episode ep ? (ep.ParentIndexNumber ?? int.MaxValue) : 0)
+            .ThenBy(i => i is Episode ep ? (ep.IndexNumber ?? int.MaxValue) : 0)
+            .ThenBy(i => i.DateCreated);
         var found = new List<BaseItem>();
         foreach (var item in items)
         {
@@ -141,7 +169,7 @@ public sealed class TranslationService(
                 continue;   // (failed twice since the server started: not again until the next restart)
             }
 
-            if (File.Exists(OutputPath(item)) || SourceStream(item, sources, target) is null)
+            if (File.Exists(OutputPath(item)) || SourceStream(item, sources, target, false, out _) is null)
             {
                 continue;
             }
@@ -216,10 +244,12 @@ public sealed class TranslationService(
             _cancel = cancel;
             var sources = Sources();
             var target = Target();
-            var stream = SourceStream(item, sources, target, evenIfTargetExists)
+            var stream = SourceStream(item, sources, target, evenIfTargetExists, out var origin)
                 ?? throw new InvalidOperationException($"no text subtitle in {string.Join("/", sources)} to translate, or {target} subtitles already exist");
             var sourceName = LanguageName(stream.Language!);
-            Log($"{label}: reading the {sourceName} subtitles");
+            Log(origin is not null
+                ? $"{label}: reading the {sourceName} subtitles (origin: {origin.Language} via {origin.Source})"
+                : $"{label}: reading the {sourceName} subtitles");
             var cues = Srt.Parse(await ExtractAsync(item, stream, ct).ConfigureAwait(false));
             if (cues.Count < 5)
             {

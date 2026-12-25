@@ -121,6 +121,10 @@
           <p class="ast-sub">A title is translated when it has text subtitles in one of the "from" languages and none in the "into" language.</p>
           <span class="ast-label">Translate from</span>
           <div class="ast-chips" id="ast-sources"></div>
+          <div style="margin-top:.9em">
+            <label class="ast-chip"><input type="checkbox" id="ast-prefer-origin" /><span>Prefer the title's original language</span></label>
+            <div class="ast-hint">Detects the original language automatically from country, original title, or audio track (e.g. Chinese for C-dramas, Korean for K-dramas) instead of always picking the first language above. Falls back to English when the original language track is missing.</div>
+          </div>
           <span class="ast-label">Translate into</span>
           <div class="ast-chips" id="ast-targets">
             <label class="ast-chip"><input type="radio" name="ast-target" value="en" /><span>English</span></label>
@@ -375,6 +379,7 @@
           var src = (c.SourceLanguages || 'kor').split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean), sb = $('ast-sources'); sb.innerHTML = '';
           LANGS.forEach(function (l) { sb.appendChild(chip('checkbox', 'ast-src', l[0], l[1], src.indexOf(l[0]) >= 0)); });
           src.forEach(function (code) { if (!LANGS.some(function (l) { return l[0] === code; })) { sb.appendChild(chip('checkbox', 'ast-src', code, code, true)); } });
+          $('ast-prefer-origin').checked = c.PreferOriginLanguage !== false;
           radio('ast-target', c.TargetLanguage === 'de' ? 'de' : 'en');
           radio('ast-schedule', c.Schedule === 'off' || c.Schedule === 'interval' ? c.Schedule : 'daily');
           var h = $('ast-hour'); h.innerHTML = '';
@@ -396,7 +401,7 @@
           c.BaseUrl = s.provider === 1 ? ($('ast-baseurl').value.trim() || s.url || '') : '';
           c.Model = $('ast-model').value; c.FallbackModel = $('ast-fallback').value || '';
           c.RequestsPerMinute = parseInt($('ast-rpm').value, 10) || 8;
-          c.SourceLanguages = checked('ast-sources').join(','); c.TargetLanguage = radio('ast-target') || 'en';
+          c.SourceLanguages = checked('ast-sources').join(','); c.PreferOriginLanguage = $('ast-prefer-origin').checked; c.TargetLanguage = radio('ast-target') || 'en';
           c.Libraries = checked('ast-libraries'); c.TrackLabel = $('ast-label').value.trim();
           c.Schedule = radio('ast-schedule') || 'daily'; c.DailyHour = parseInt($('ast-hour').value, 10) || 0;
           c.IntervalHours = parseInt($('ast-interval').value, 10) || 6; c.MaxItemsPerRun = parseInt($('ast-max').value, 10) || 4;
